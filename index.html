@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Větrný park Mezilečí – VR</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    body{font-family:'Montserrat',system-ui,sans-serif;background:#efeae2;color:#222}
+    #landing{position:fixed;inset:0;z-index:9999;background:#efeae2;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;transition:opacity .4s}
+    #landing.hidden{opacity:0;pointer-events:none}
+    .logos{display:flex;align-items:center;justify-content:center;gap:48px;margin-bottom:36px;flex-wrap:wrap}
+    .logos img{height:96px;width:auto;object-fit:contain}
+    .logos .noho{height:64px}
+    h1{font-size:clamp(2.2rem,4.6vw,3.6rem);font-weight:800;letter-spacing:.01em;margin-bottom:10px;text-align:center;color:#0a2540}
+    .subtitle{color:#777;font-size:1rem;margin-bottom:32px;text-align:center;font-weight:400}
+    .modes{display:inline-flex;background:#e2dccf;border-radius:60px;padding:6px;margin-bottom:36px;gap:4px;flex-wrap:wrap;justify-content:center}
+    .mode-btn{padding:12px 26px;font-size:.95rem;border:none;border-radius:60px;cursor:pointer;color:#0a2540;font-weight:700;background:transparent;font-family:inherit;transition:color .15s;letter-spacing:.02em}
+    .mode-btn.active{color:#fff;background:linear-gradient(135deg,#249e6b,#cedc00);box-shadow:0 4px 16px rgba(36,158,107,.35)}
+    .mode-sub{display:block;font-size:.68rem;font-weight:600;opacity:.75;margin-top:2px}
+    .buttons{display:flex;gap:24px;align-items:center;flex-wrap:wrap;justify-content:center}
+    .view-btn{padding:22px 56px;font-size:1.25rem;border:none;border-radius:60px;cursor:pointer;color:#fff;font-weight:700;text-transform:uppercase;letter-spacing:.05em;transition:transform .15s,box-shadow .15s;font-family:inherit;background:linear-gradient(135deg,#249e6b,#cedc00);box-shadow:0 6px 24px rgba(36,158,107,.35)}
+    .view-btn:hover{transform:translateY(-2px);box-shadow:0 10px 32px rgba(36,158,107,.45)}
+    .hint{margin-top:32px;color:#888;font-size:.85rem;text-align:center;max-width:520px;line-height:1.5}
+    .nav{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);font-size:.8rem;color:#888;text-decoration:none}
+    .nav:hover{color:#0a2540}
+    #loading-overlay{position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,.85);display:none;align-items:center;justify-content:center;color:#fff;font-size:1.2rem}
+    #loading-overlay.visible{display:flex}
+    .spinner{width:44px;height:44px;border:4px solid rgba(255,255,255,.15);border-top-color:#cedc00;border-radius:50%;animation:spin .7s linear infinite;margin-right:14px}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    #error{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);background:#b22;color:#fff;padding:10px 18px;border-radius:8px;font-size:.9rem;display:none;max-width:90vw;text-align:center}
+    #error.visible{display:block}
+  </style>
+</head>
+<body>
+
+<div id="landing">
+  <div class="logos">
+    <img class="noho" src="assets/noho-logo.svg" alt="NOHO" onerror="this.style.display='none'">
+    <img src="assets/mezileci-znak.svg" alt="Mezilečí" onerror="this.style.display='none'">
+  </div>
+  <h1>Větrný park Mezilečí – VR</h1>
+  <p class="subtitle">Vizualizace větrného parku – dvě pozice</p>
+
+  <div class="modes" role="group" aria-label="Kvalita zobrazení">
+    <button class="mode-btn active" data-mode="webp">Plynulé<span class="mode-sub">WebP · rychlé</span></button>
+    <button class="mode-btn" data-mode="hq">Plná kvalita<span class="mode-sub">WebP · velké</span></button>
+  </div>
+
+  <div class="buttons">
+    <button class="view-btn" data-index="0">Pozice 1</button>
+    <button class="view-btn" data-index="1">Pozice 2</button>
+  </div>
+  <p class="hint">Vyberte kvalitu a pozici. V headsetu pak přepínáte mezi pozicemi nakloněním páčky ovladače doleva / doprava. Panorama se vykresluje pomocí WebXR Layers přímo systémovým kompozitorem.</p>
+  <a class="nav" href="aframe/">klasická verze (A-Frame) →</a>
+</div>
+
+<div id="loading-overlay"><div class="spinner"></div><span>Načítání…</span></div>
+<div id="error"></div>
+
+<script>
+(function(){
+  'use strict';
+
+  var landing = document.getElementById('landing');
+  var loading = document.getElementById('loading-overlay');
+  var errorBox = document.getElementById('error');
+
+  var ASSETS = [
+    { webp:'assets/lokace-1.webp', hq:'assets/lokace-1-hq.webp' },
+    { webp:'assets/lokace-2.webp', hq:'assets/lokace-2-hq.webp' }
+  ];
+
+  var session = null;
+  var refSpace = null;
+  var mode = 'webp';          // 'webp' | 'hq'
+  var currentIndex = 0;
+  var switching = false;
+
+  // Image path state.
+  var gl = null, glBinding = null, equirectLayer = null;
+  var currentImg = null, layerW = 0, layerH = 0, redrawFrames = 0;
+  var imageCache = {};
+
+  // Thumbstick edge detection.
+  var stickArmed = true;
+
+  function showError(msg, ttl){
+    errorBox.textContent = msg;
+    errorBox.classList.add('visible');
+    clearTimeout(showError._t);
+    showError._t = setTimeout(function(){ errorBox.classList.remove('visible') }, ttl || 6000);
+  }
+
+  function loadImage(src){
+    if(imageCache[src]) return Promise.resolve(imageCache[src]);
+    return new Promise(function(resolve, reject){
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function(){ imageCache[src] = img; resolve(img) };
+      img.onerror = function(){ reject(new Error('Obrázek se nepodařilo načíst.')) };
+      img.src = src;
+    });
+  }
+
+  // Warm the default (WebP) set so in-headset toggling is instant.
+  ASSETS.forEach(function(a){ loadImage(a.webp).catch(function(){}) });
+
+  function endSession(){
+    landing.classList.remove('hidden');
+    loading.classList.remove('visible');
+    session = null; refSpace = null;
+    glBinding = null; equirectLayer = null; currentImg = null; layerW = 0; layerH = 0;
+  }
+
+  async function setImageLocation(index){
+    var src = (mode === 'hq') ? ASSETS[index].hq : ASSETS[index].webp;
+    var img = await loadImage(src);
+    if(!session) return;
+    currentImg = img;
+    if(!equirectLayer || layerW !== img.width || layerH !== img.height){
+      equirectLayer = glBinding.createEquirectLayer({
+        space: refSpace, viewPixelWidth: img.width, viewPixelHeight: img.height, layout: 'mono'
+      });
+      layerW = img.width; layerH = img.height;
+      session.updateRenderState({ layers: [equirectLayer] });
+    }
+    redrawFrames = 3;           // re-upload over a few frames to cover layer buffering
+  }
+
+  // Switch the displayed location in place, without leaving VR.
+  async function showLocation(index){
+    if(!session || switching) return;
+    switching = true;
+    currentIndex = (index + ASSETS.length) % ASSETS.length;
+    try{
+      await setImageLocation(currentIndex);
+    }catch(e){ showError(e.message || String(e)); }
+    switching = false;
+  }
+
+  // Poll Quest thumbstick X (xr-standard axes[2]); flick right = next, left = previous.
+  function pollControllers(){
+    if(!session) return;
+    var x = 0, sources = session.inputSources;
+    for(var i = 0; i < sources.length; i++){
+      var gp = sources[i] && sources[i].gamepad;
+      if(!gp || !gp.axes) continue;
+      var ax = gp.axes.length > 2 ? gp.axes[2] : gp.axes[0];
+      if(Math.abs(ax) > Math.abs(x)) x = ax;
+    }
+    if(stickArmed && Math.abs(x) > 0.7){
+      stickArmed = false;
+      showLocation(currentIndex + (x > 0 ? 1 : -1));
+    } else if(Math.abs(x) < 0.3){
+      stickArmed = true;
+    }
+  }
+
+  function onFrame(t, frame){
+    if(!session) return;
+    session.requestAnimationFrame(onFrame);
+    pollControllers();
+    if(equirectLayer){
+      if(equirectLayer.needsRedraw) redrawFrames = Math.max(redrawFrames, 3);
+      if(redrawFrames > 0 && currentImg){
+        redrawFrames--;
+        var sub = glBinding.getSubImage(equirectLayer, frame);
+        gl.bindTexture(gl.TEXTURE_2D, sub.colorTexture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, currentImg);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+      }
+    }
+  }
+
+  async function startSession(modeArg, startIndex){
+    mode = modeArg;
+
+    if(!('xr' in navigator)){
+      showError('WebXR není v tomto prohlížeči podporováno – použijte klasickou verzi.');
+      return;
+    }
+    if(typeof XRWebGLBinding === 'undefined' || !XRWebGLBinding.prototype.createEquirectLayer){
+      showError('WebXR Layers nejsou podporovány – použijte klasickou verzi.');
+      return;
+    }
+    var supported = false;
+    try{ supported = await navigator.xr.isSessionSupported('immersive-vr') }catch(e){}
+    if(!supported){
+      showError('VR režim není v tomto zařízení dostupný.');
+      return;
+    }
+
+    loading.classList.add('visible');
+
+    // Set up GL up front (needs an xr-compatible context).
+    var canvas = document.createElement('canvas');
+    gl = canvas.getContext('webgl2', { xrCompatible: true });
+    if(!gl){
+      showError('WebGL2 není k dispozici – použijte klasickou verzi.');
+      loading.classList.remove('visible');
+      return;
+    }
+
+    try{
+      session = await navigator.xr.requestSession('immersive-vr', {
+        requiredFeatures: ['local-floor', 'layers']
+      });
+    }catch(e){
+      showError('Nelze spustit VR: ' + (e.message || e));
+      loading.classList.remove('visible');
+      return;
+    }
+
+    try{ refSpace = await session.requestReferenceSpace('local-floor'); }
+    catch(e){ refSpace = await session.requestReferenceSpace('local'); }
+
+    glBinding = new XRWebGLBinding(session, gl);
+
+    session.addEventListener('end', endSession);
+    session.requestAnimationFrame(onFrame);
+
+    await showLocation(startIndex);
+
+    landing.classList.add('hidden');
+    loading.classList.remove('visible');
+  }
+
+  // Mode selector.
+  document.querySelectorAll('.mode-btn').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      document.querySelectorAll('.mode-btn').forEach(function(b){ b.classList.remove('active') });
+      btn.classList.add('active');
+      mode = btn.dataset.mode;
+    });
+  });
+
+  // Location buttons start a session in the currently selected mode.
+  document.querySelectorAll('.view-btn').forEach(function(btn){
+    btn.addEventListener('click', function(){ startSession(mode, parseInt(btn.dataset.index, 10) || 0) });
+  });
+})();
+</script>
+</body>
+</html>
