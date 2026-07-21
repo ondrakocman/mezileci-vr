@@ -53,8 +53,9 @@
   <div class="buttons">
     <button class="view-btn" data-index="0">Pozice 1</button>
     <button class="view-btn" data-index="1">Pozice 2</button>
+    <button class="view-btn" data-anim="1" data-index="1">Pohled Animovaný</button>
   </div>
-  <p class="hint">Vyberte kvalitu a pozici. V headsetu pak přepínáte mezi pozicemi nakloněním páčky ovladače doleva / doprava. Panorama se vykresluje pomocí WebXR Layers přímo systémovým kompozitorem.</p>
+  <p class="hint">Vyberte kvalitu a pozici. V headsetu pak přepínáte mezi pozicemi nakloněním páčky ovladače doleva / doprava. Panorama se vykresluje pomocí WebXR Layers přímo systémovým kompozitorem. „Pohled Animovaný“ přehraje video (Pozice 2).</p>
   <a class="nav" href="aframe/">klasická verze (A-Frame) →</a>
 </div>
 
@@ -71,12 +72,12 @@
 
   var ASSETS = [
     { webp:'assets/lokace-1.webp', hq:'assets/lokace-1-hq.webp' },
-    { webp:'assets/lokace-2.webp', hq:'assets/lokace-2-hq.webp' }
+    { webp:'assets/lokace-2.webp', hq:'assets/lokace-2-hq.webp', video:'assets/lokace-2.mp4' }
   ];
 
   var session = null;
   var refSpace = null;
-  var mode = 'webp';          // 'webp' | 'hq'
+  var mode = 'webp';          // 'webp' | 'hq' | 'video'
   var currentIndex = 0;
   var switching = false;
 
@@ -85,8 +86,14 @@
   var currentImg = null, layerW = 0, layerH = 0, redrawFrames = 0;
   var imageCache = {};
 
+  // Video path state.
+  var mediaBinding = null, videoLayer = null;
+  var videoCache = {};
+
   // Thumbstick edge detection.
   var stickArmed = true;
+
+  function isImageMode(){ return mode === 'webp' || mode === 'hq'; }
 
   function showError(msg, ttl){
     errorBox.textContent = msg;
@@ -106,14 +113,31 @@
     });
   }
 
+  function loadVideo(index){
+    if(videoCache[index]) return videoCache[index].ready;
+    var v = document.createElement('video');
+    v.crossOrigin = 'anonymous';
+    v.loop = true; v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.src = ASSETS[index].video;
+    var ready = new Promise(function(resolve, reject){
+      v.addEventListener('loadeddata', function(){ resolve(v) }, { once:true });
+      v.addEventListener('error', function(){ reject(new Error('Video se nepodařilo načíst.')) }, { once:true });
+    });
+    videoCache[index] = { el:v, ready:ready };
+    v.load();
+    return ready;
+  }
+
   // Warm the default (WebP) set so in-headset toggling is instant.
   ASSETS.forEach(function(a){ loadImage(a.webp).catch(function(){}) });
 
   function endSession(){
+    Object.keys(videoCache).forEach(function(k){ try{ videoCache[k].el.pause() }catch(e){} });
     landing.classList.remove('hidden');
     loading.classList.remove('visible');
     session = null; refSpace = null;
     glBinding = null; equirectLayer = null; currentImg = null; layerW = 0; layerH = 0;
+    mediaBinding = null; videoLayer = null;
   }
 
   async function setImageLocation(index){
@@ -131,20 +155,31 @@
     redrawFrames = 3;           // re-upload over a few frames to cover layer buffering
   }
 
+  async function setVideoLocation(index){
+    var v = await loadVideo(index);
+    if(!session) return;
+    // Pause the other clips so only one decodes at a time.
+    Object.keys(videoCache).forEach(function(k){ if(+k !== index){ try{ videoCache[k].el.pause() }catch(e){} } });
+    try{ v.currentTime = 0; await v.play() }catch(e){}
+    videoLayer = mediaBinding.createEquirectLayer(v, { space: refSpace, layout: 'mono' });
+    session.updateRenderState({ layers: [videoLayer] });
+  }
+
   // Switch the displayed location in place, without leaving VR.
   async function showLocation(index){
     if(!session || switching) return;
     switching = true;
     currentIndex = (index + ASSETS.length) % ASSETS.length;
     try{
-      await setImageLocation(currentIndex);
+      if(mode === 'video') await setVideoLocation(currentIndex);
+      else await setImageLocation(currentIndex);
     }catch(e){ showError(e.message || String(e)); }
     switching = false;
   }
 
   // Poll Quest thumbstick X (xr-standard axes[2]); flick right = next, left = previous.
   function pollControllers(){
-    if(!session) return;
+    if(!session || mode === 'video') return;   // only one animated view – nothing to cycle
     var x = 0, sources = session.inputSources;
     for(var i = 0; i < sources.length; i++){
       var gp = sources[i] && sources[i].gamepad;
@@ -164,7 +199,7 @@
     if(!session) return;
     session.requestAnimationFrame(onFrame);
     pollControllers();
-    if(equirectLayer){
+    if(isImageMode() && equirectLayer){
       if(equirectLayer.needsRedraw) redrawFrames = Math.max(redrawFrames, 3);
       if(redrawFrames > 0 && currentImg){
         redrawFrames--;
@@ -185,9 +220,16 @@
       showError('WebXR není v tomto prohlížeči podporováno – použijte klasickou verzi.');
       return;
     }
-    if(typeof XRWebGLBinding === 'undefined' || !XRWebGLBinding.prototype.createEquirectLayer){
-      showError('WebXR Layers nejsou podporovány – použijte klasickou verzi.');
-      return;
+    if(mode === 'video'){
+      if(typeof XRMediaBinding === 'undefined'){
+        showError('Přehrávání videa (WebXR Layers) není podporováno – použijte klasickou verzi.');
+        return;
+      }
+    }else{
+      if(typeof XRWebGLBinding === 'undefined' || !XRWebGLBinding.prototype.createEquirectLayer){
+        showError('WebXR Layers nejsou podporovány – použijte klasickou verzi.');
+        return;
+      }
     }
     var supported = false;
     try{ supported = await navigator.xr.isSessionSupported('immersive-vr') }catch(e){}
@@ -198,13 +240,15 @@
 
     loading.classList.add('visible');
 
-    // Set up GL up front (needs an xr-compatible context).
-    var canvas = document.createElement('canvas');
-    gl = canvas.getContext('webgl2', { xrCompatible: true });
-    if(!gl){
-      showError('WebGL2 není k dispozici – použijte klasickou verzi.');
-      loading.classList.remove('visible');
-      return;
+    // Set up GL up front for image modes (needs an xr-compatible context).
+    if(isImageMode()){
+      var canvas = document.createElement('canvas');
+      gl = canvas.getContext('webgl2', { xrCompatible: true });
+      if(!gl){
+        showError('WebGL2 není k dispozici – použijte klasickou verzi.');
+        loading.classList.remove('visible');
+        return;
+      }
     }
 
     try{
@@ -220,7 +264,8 @@
     try{ refSpace = await session.requestReferenceSpace('local-floor'); }
     catch(e){ refSpace = await session.requestReferenceSpace('local'); }
 
-    glBinding = new XRWebGLBinding(session, gl);
+    if(isImageMode()) glBinding = new XRWebGLBinding(session, gl);
+    else mediaBinding = new XRMediaBinding(session);
 
     session.addEventListener('end', endSession);
     session.requestAnimationFrame(onFrame);
@@ -231,18 +276,22 @@
     loading.classList.remove('visible');
   }
 
-  // Mode selector.
+  // Quality selector (applies to the still-image position buttons).
   document.querySelectorAll('.mode-btn').forEach(function(btn){
     btn.addEventListener('click', function(){
       document.querySelectorAll('.mode-btn').forEach(function(b){ b.classList.remove('active') });
       btn.classList.add('active');
-      mode = btn.dataset.mode;
     });
   });
 
-  // Location buttons start a session in the currently selected mode.
+  // Position buttons start a session in the currently selected quality;
+  // the animated button forces video mode regardless of the quality toggle.
   document.querySelectorAll('.view-btn').forEach(function(btn){
-    btn.addEventListener('click', function(){ startSession(mode, parseInt(btn.dataset.index, 10) || 0) });
+    btn.addEventListener('click', function(){
+      var quality = document.querySelector('.mode-btn.active').dataset.mode;
+      var startMode = btn.dataset.anim ? 'video' : quality;
+      startSession(startMode, parseInt(btn.dataset.index, 10) || 0);
+    });
   });
 })();
 </script>

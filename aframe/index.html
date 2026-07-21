@@ -54,8 +54,9 @@
   <div class="buttons">
     <button class="view-btn" data-index="0">Pozice 1</button>
     <button class="view-btn" data-index="1">Pozice 2</button>
+    <button class="view-btn" data-anim="1" data-index="1">Pohled Animovaný</button>
   </div>
-  <p class="hint">Funguje i bez headsetu – na počítači se rozhlížejte tažením myší. V headsetu přepínáte mezi pozicemi nakloněním páčky ovladače doleva / doprava. Na Questu doporučujeme výchozí verzi s WebXR Layers.</p>
+  <p class="hint">Funguje i bez headsetu – na počítači se rozhlížejte tažením myší. V headsetu přepínáte mezi pozicemi nakloněním páčky ovladače doleva / doprava. „Pohled Animovaný“ přehraje video (Pozice 2). Na Questu doporučujeme výchozí verzi s WebXR Layers.</p>
   <a class="nav" href="../">← výchozí verze (WebXR Layers)</a>
 </div>
 
@@ -76,6 +77,9 @@
   </a-entity>
 </a-scene>
 
+<!-- Video kept OUTSIDE <a-assets> so an empty (src-less) media element never blocks scene load. -->
+<video id="vid" crossorigin="anonymous" loop muted playsinline preload="auto" style="display:none"></video>
+
 <script>
 (function(){
   'use strict';
@@ -83,10 +87,11 @@
   var loading = document.getElementById('loading-overlay');
   var scene   = document.querySelector('a-scene');
   var sky     = document.getElementById('sky');
+  var vid     = document.getElementById('vid');
 
   var ASSETS = [
     { webp:'../assets/lokace-1.webp', hq:'../assets/lokace-1-hq.webp' },
-    { webp:'../assets/lokace-2.webp', hq:'../assets/lokace-2-hq.webp' }
+    { webp:'../assets/lokace-2.webp', hq:'../assets/lokace-2-hq.webp', video:'../assets/lokace-2.mp4' }
   ];
 
   var assetsEl = document.querySelector('a-assets');
@@ -108,29 +113,38 @@
     return '#' + id;
   }
 
-  // Resolve the selector for the current mode/location.
+  // Resolve the selector for the current mode/location and start playback for video.
   function srcSelectorFor(index){
+    if(mode === 'video'){
+      if(vid.getAttribute('src') !== ASSETS[index].video){
+        vid.src = ASSETS[index].video;
+        vid.load();
+      }
+      vid.play().catch(function(){});
+      return '#vid';
+    }
     if(mode === 'hq') return ensureHq(index);
     return '#webp-' + index;
   }
 
   function applyLocation(index){
     currentIndex = (index + ASSETS.length) % ASSETS.length;
+    if(mode !== 'video'){ try{ vid.pause() }catch(e){} }
     sky.setAttribute('material', 'src', srcSelectorFor(currentIndex));
   }
 
-  // Mode selector.
+  // Quality selector (applies to the still-image position buttons).
   document.querySelectorAll('.mode-btn').forEach(function(btn){
     btn.addEventListener('click', function(){
       document.querySelectorAll('.mode-btn').forEach(function(b){ b.classList.remove('active') });
       btn.classList.add('active');
-      mode = btn.dataset.mode;
     });
   });
 
   document.querySelectorAll('.view-btn').forEach(function(btn){
     btn.addEventListener('click', async function(){
       loading.classList.add('visible');
+      mode = btn.dataset.anim ? 'video' : document.querySelector('.mode-btn.active').dataset.mode;
       if(!scene.hasLoaded) await new Promise(function(r){ scene.addEventListener('loaded', r, { once:true }) });
       applyLocation(parseInt(btn.dataset.index, 10) || 0);
       // Only enter immersive VR when the device actually supports it; otherwise stay in the
@@ -147,7 +161,7 @@
 
   // Flick the thumbstick left/right to cycle locations (right = next, left = previous).
   function onThumbstick(e){
-    if(!active) return;
+    if(!active || mode === 'video') return;   // only one animated view – nothing to cycle
     var x = e.detail.x || 0;
     if(stickArmed && Math.abs(x) > 0.7){
       stickArmed = false;
@@ -162,6 +176,7 @@
 
   function backToMenu(){
     sky.object3D.visible = false;
+    try{ vid.pause() }catch(e){}
     active = false;
     landing.classList.remove('hidden');
   }
