@@ -205,6 +205,12 @@
         redrawFrames--;
         var sub = glBinding.getSubImage(equirectLayer, frame);
         gl.bindTexture(gl.TEXTURE_2D, sub.colorTexture);
+        // Wrap horizontally so the 360° edge blends across the 0°/360° boundary instead of
+        // clamping to the edge – removes the vertical seam the Quest compositor otherwise shows.
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, currentImg);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
